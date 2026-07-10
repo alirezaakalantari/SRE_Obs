@@ -1,0 +1,79 @@
+networks:
+  observability-net:
+
+volumes:
+  prometheus-data:
+  grafana-data:
+
+services:
+  api-service:
+    build: .
+    image: sre-stack/api:latest
+    ports: ["${API_PORT:-8080}:8080", "${METRICS_PORT:-2112}:2112"]
+    networks: [observability-net]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    environment:
+      - CHAOS_MODE=${CHAOS_MODE:-false}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+
+  loadgen:
+    build:
+      context: .
+      dockerfile: cmd/loadgen/Dockerfile
+    image: sre-stack/loadgen:latest
+    networks: [observability-net]
+    environment:
+      - TARGET_URL=http://api-service:8080
+      - MODE=${LOADGEN_MODE:-normal}
+      - WORKERS=10
+      - REQUESTS_PER_SEC=30
+    depends_on:
+      api-service:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    networks: [observability-net]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+
+  grafana:
+    image: grafana/grafana:latest
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    networks: [observability-net]
+    depends_on: [prometheus]
+
+  alertmanager:
+    image: prom/alertmanager:latest
+    ports: ["${ALERTMANAGER_PORT:-9093}:9093"]
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+    networks: [observability-net]
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+
+  webhook-logger:
+    build:
+      context: .
+      dockerfile: cmd/webhook/Dockerfile
+    image: sre-stack/webhook:latest
+    ports: ["${WEBHOOK_PORT:-5001}:5001"]
+    networks: [observability-net]
